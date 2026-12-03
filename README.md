@@ -22,6 +22,9 @@ python tools/check_data.py
 ```
 Inference uses `weights/native.pt`, `weights/verifier.pt`, and `weights/overlap.pt`. Final-stage training starts from `weights/training_init.pt`. After cloning, run `git lfs pull` to retrieve the checkpoint contents. Each entry point verifies the required checkpoint hashes.
 
+## Pretrain weights
+https://pan.baidu.com/s/1KOH2UPoXuGCfkWSfImjohw?pwd=rp3b 
+
 ## Evaluate
 
 ```bash
@@ -35,12 +38,12 @@ The default run emits `full`, the frozen 4.8 m refit with the consistency guard,
 
 | Dataset | Variant | Primary RR | Strict RR |
 |---|---|---:|---:|
-| KITTI544 | full |93.1985%|47.7941%|
-| KITTI544 | update_gate |93.1985%|56.9853%|
-| KITTI544 | without_refit |93.1985%|64.7059%|
-| Cross4145 | full |92.4729%|70.8082%|
-| Cross4145 | update_gate |94.1134%|79.3245%|
-| Cross4145 | without_refit |94.1616%|86.5139%|
+| KITTI544 | full |93.19%|47.79%|
+| KITTI544 | update_gate |93.19%|56.98%|
+| KITTI544 | without_refit |93.19%|64.70%|
+| Cross4145 | full |92.47%|70.80%|
+| Cross4145 | update_gate |94.11%|79.32%|
+| Cross4145 | without_refit |94.16%|86.51%|
 
 A pair succeeds when both errors are below the specified limits. Primary limits are 5°/2 m for KITTI and 5°/1 m for Cross3DReg. Strict limits are 2°/0.5 m. RRE and RTE average successful pairs, and IR@1m averages all pairs. The archived [complete test metrics](evidence/full_test_interventions.csv) and [paired transitions](evidence/full_test_paired_transitions.csv) come from the frozen experiment. The release entry point was checked against archived smoke pairs.
 
