@@ -1,0 +1,48 @@
+{
+  "weights": {
+    "rotation": "ab33b66ba345271bd4b06012f74f3e6cfd7880fcd5375a55fa2f76793d55a2db",
+    "translation": "886630254c9e7e6d9959abc99c6a992158ae4d7bc00453495858025cf95c2db5",
+    "joint": "9bc734136fc9c41e90e31c339adca530608a3fe768667f8cd1d13232e35611e9",
+    "metric_ridge": "6aad529ac6ce73ead9d6bc338bcfab457166bd8e9a10f4e05a835313a08f03e6",
+    "tilt_ridge": "22368e0971b35ec42dc7643db33e7ce38da0a0e6e4cc86a0137a8fb97549b83b",
+    "sparse": "1e5bf001ca58553589ef5fdaa090e2b8c52666247aede69deb3b8b216adadbb2",
+    "plane_ranker": "64df62acb0b1ca59f2ea75cee509d7ce28a9cc392fae3814aa4d64e147f180c5",
+    "motion_prior": "5d1ca525aef02fcf7ec7f4c19d2e66ea53f81e40ff4c387622918e276c6847e7",
+    "motion_ranker": "e3c845a07f1b934f9ea25bb7b2127cd23c620878910e44b29e8a4bee59c03589"
+  },
+  "rotation": "adaptive_heading",
+  "translation": {
+    "rule": "forward",
+    "cut": 0.0
+  },
+  "axes": [
+    "hold",
+    0.0,
+    0.75
+  ],
+  "tilt": [
+    "tilt",
+    0.25
+  ],
+  "scale": [
+    1.01,
+    0.16,
+    "both"
+  ],
+  "plane": [
+    0.12,
+    1.5,
+    false
+  ],
+  "guard": [
+    0.18,
+    0,
+    1.75,
+    false
+  ],
+  "retry_threshold": 0.16,
+  "motion": {
+    "gate": 2.2,
+    "margin": 0.0
+  }
+}

@@ -1,4 +1,4 @@
-"""Review candidate Git contents and validate checkpoint pointers before publication."""
+"""Review candidate Git contents and validate the published R64 heads before publication."""
 
 import argparse
 import hashlib
@@ -10,8 +10,21 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "evidence/package_manifest.json"
 KERNEL = "outdoor_registration/vendor/geotransformer/modules/kpconv/dispositions/k_015_center_3D.ply"
-COOKED_SUFFIXES = {".so", ".o", ".pyc", ".log", ".pkl", ".npy", ".bin", ".zip", ".gz", ".tar"}
-SECRET = re.compile(rb"-----BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY-----|\b(?:gh[pousr]_[a-zA-Z0-9]{25,}|AKIA[A-Z0-9]{16})\b")
+COOKED_SUFFIXES = {
+    ".so",
+    ".o",
+    ".pyc",
+    ".log",
+    ".pkl",
+    ".npy",
+    ".bin",
+    ".zip",
+    ".gz",
+    ".tar",
+}
+SECRET = re.compile(
+    rb"-----BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY-----|\b(?:gh[pousr]_[a-zA-Z0-9]{25,}|AKIA[A-Z0-9]{16})\b"
+)
 LOCAL_PATH = re.compile(rb"(?<![a-zA-Z0-9])/(?:home|tmp|mnt)/[a-zA-Z0-9_.-]+/")
 
 
@@ -38,15 +51,24 @@ def main():
         files |= tracked_names("--others", "--exclude-standard")
     results = {}
     errors = []
-    cfg = json.loads((ROOT / "configs/evaluation.json").read_text())
-    checkpoints = {"weights/" + name: expected for name, expected in cfg["weights"].items()}
+    cfg = json.loads((ROOT / "configs/r64.json").read_text())
+    checkpoints = {
+        "weights/r64/" + name + ".npz": expected
+        for name, expected in cfg["weights"].items()
+    }
     for name in sorted(files - {MANIFEST}):
         path = ROOT / name
-        if (path.is_symlink() or path.suffix in COOKED_SUFFIXES
-                or ("build" in path.relative_to(ROOT).parts) or name.startswith("outputs/")
-                or name == "configs/paths.local.json"
-                or (name.startswith("data/") and name != "data/README.md")
-                or path.suffix == ".npz" or (path.suffix == ".ply" and name != KERNEL)):
+        if (
+            path.is_symlink()
+            or path.suffix in COOKED_SUFFIXES
+            or ("build" in path.relative_to(ROOT).parts)
+            or name.startswith("outputs/")
+            or name == "configs/paths.local.json"
+            or (name.startswith("data/") and name != "data/README.md")
+            or path.suffix == ".pt"
+            or (path.suffix == ".npz" and name not in checkpoints)
+            or (path.suffix == ".ply" and name != KERNEL)
+        ):
             errors.append(f"Unexpected local or generated asset: {name}")
             continue
         contents = path.read_bytes()
@@ -54,17 +76,8 @@ def main():
         if name in checkpoints:
             if sha != checkpoints[name]:
                 errors.append(f"Checkpoint SHA-256 mismatch: {name}")
-            attr = git("check-attr", "filter", "--", name).decode().strip()
-            if not attr.endswith(": lfs"):
-                errors.append(f"Missing Git LFS filter: {name}")
-            if args.staged:
-                pointer = git("show", ":" + name)
-                if pointer.splitlines() != [
-                    b"version https://git-lfs.github.com/spec/v1",
-                    b"oid sha256:" + sha.encode(),
-                    b"size " + str(len(contents)).encode(),
-                ]:
-                    errors.append(f"Staged blob is not the expected LFS pointer: {name}")
+            if args.staged and git("show", ":" + name) != contents:
+                errors.append(f"Staged model differs from working file: {name}")
         elif path.suffix != ".ply":
             if SECRET.search(contents):
                 errors.append(f"Review possible credential in {name}")
@@ -76,14 +89,18 @@ def main():
     if missing := set(checkpoints) - set(results):
         errors.append(f"Missing required checkpoints: {', '.join(sorted(missing))}")
     current = json.dumps(results, indent=2) + "\n"
-    if args.staged and (MANIFEST not in files or git("show", ":" + MANIFEST).decode() != current):
+    if args.staged and (
+        MANIFEST not in files or git("show", ":" + MANIFEST).decode() != current
+    ):
         errors.append("Staged package manifest does not match staged files")
     if errors:
         raise SystemExit("\n".join(errors))
     if args.write_manifest:
         (ROOT / MANIFEST).write_text(current)
-    print(f"Checked {len(results)} files and {len(checkpoints)} checkpoints" +
-          (" with staged LFS pointers." if args.staged else "."))
+    print(
+        f"Checked {len(results)} files and {len(checkpoints)} checkpoints"
+        + (" in the Git index." if args.staged else ".")
+    )
 
 
 if __name__ == "__main__":

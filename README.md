@@ -1,8 +1,31 @@
-# CrossSourceReg — manuscript reproduction package
+# Outdoor cross-source point cloud registration
 
-Reproduction code for *Geometric Verification and Pose Feedback for Outdoor Cross-Source Point Cloud Registration*. KITTI-CrossSource and Cross3DReg share the same backbone, fine-interaction, overlap and verifier weights. A [Chinese quick start](README_zh.md) is available.
+[中文说明](README_zh.md) · [Dataset setup](data/README.md) · [Training](docs/TRAINING.md) · [Results](evidence/r64/baseline.csv)
+
+Code for *Geometric Verification and Pose Feedback for Outdoor Cross-Source Point Cloud Registration*. The current **R64 checked** baseline estimates a source-to-reference rigid transform from XYZ clouds. Both datasets use the same network checkpoints. The original evaluation and ablation entry points remain available for reproducing previous experiments.
+
+## Test results
+
+| Dataset | Pairs | Primary recall | Strict recall | Primary success RRE / RTE | All-pair RRE / RTE |
+|---|---:|---:|---:|---:|---:|
+| KITTI-CrossSource | 544 | 538 (98.90%) | 380 (69.85%) | 0.673° / 0.405 m | 0.725° / 0.458 m |
+| Cross3DReg | 4,145 | 4,003 (96.57%) | 3,793 (91.51%) | 0.706° / 0.132 m | 1.795° / 0.277 m |
+
+Primary success requires RRE < 5° and RTE < 2 m on KITTI-CrossSource or < 1 m on Cross3DReg. Strict success requires RRE < 2° and RTE < 0.5 m on both datasets. We apply thresholds before rounding. The last column includes failures. See [per-sequence results](evidence/r64/sequences.csv).
+
+The reference KITTI run used all 544 original pairs. No Cross3DReg input met the new dense branch's minimum point count, so the 4,145 stored R63 estimates were reused and rescored. The public implementation was checked on a subset of raw pairs against the frozen estimates. These are development benchmarks. Failure analysis used the test sequences during method development.
+
+## Method and scope
+
+1. The network builds coarse and fine correspondences. Pose feedback, verification and point-to-plane fitting give an initial estimate.
+2. For very sparse inputs, the estimator compares two scales and may retry across headings using surface geometry.
+3. For dense forward-looking reconstructions paired with a broad LiDAR scan, a disagreement with the learned vehicle motion prior can trigger a new heading search. A trained ranker selects a candidate. The system keeps the original pose unless geometric support improves.
+
+The dense recovery branch assumes the original vehicle frame (+x forward, +z up), sensor order and a short travel distribution learned from KITTI training labels. Test displacement magnitudes ranged from about 8.47 to 10.19 m. Use `--no-motion` for the R63 control when comparing other travel distances or sensor layouts. The sparse branch also assumes a vehicle frame. The separate experimental constant translation offset is disabled.
 
 ## Install
+
+Use Linux, an NVIDIA GPU, CUDA 12.4 and a compatible C++ compiler. The reference environment used a V100, Python 3.8 and PyTorch 2.4.0+cu124. Set `CUDA_HOME` to the intended toolkit if several versions are installed.
 
 ```bash
 conda env create -f environment.yml
@@ -10,59 +33,44 @@ conda activate crosssource-reg
 cd outdoor_registration/vendor
 MAX_JOBS=2 python setup.py build_ext --inplace
 cd ../..
+python -m unittest discover -s tests -v
 ```
-Build on Linux with an NVIDIA GPU, CUDA 12.4 and a compatible host C++ compiler. If your system has multiple CUDA installations, point `CUDA_HOME` at the 12.4 toolkit before compiling. The build was tested from source on a V100 with Python 3.8 and PyTorch 2.4.0+cu124. See [the smoke command](#smoke-test) for a fresh checkout.
+
+The first inference also builds a CPU nearest-neighbor extension with Ninja. The unit tests check the numerical heads, routing and error metrics without requiring the datasets or GPU inference.
 
 ## Data and weights
 
-See [data/README.md](data/README.md) for official downloads and layouts. Copy `configs/paths.example.json` to `configs/paths.local.json` and set both roots, or pass `--paths PATH`. Use metadata from the dataset providers. The entry points verify that each manifest matches the recorded paper split before loading it.
+Download the [pretrained checkpoints on Baidu Netdisk](https://pan.baidu.com/s/1KOH2UPoXuGCfkWSfImjohw?pwd=rp3b) using extraction code `rp3b`. Put `native.pt`, `overlap.pt` and `verifier.pt` directly under `weights/`. Only the final-stage training replay requires `training_init.pt`. Git includes the nine additional numerical models in [weights/r64](weights/r64). The loaders check the [network checkpoint hashes](configs/evaluation.json) and [R64 model hashes](configs/r64.json). No Git LFS step is needed.
+
+Obtain the datasets from their original providers and follow the [directory guide](data/README.md). Use trusted metadata and checkpoints. Set the local paths in the copied JSON file. The data checker verifies the six splits, while each evaluation command only needs its selected split.
 
 ```bash
+cp configs/paths.example.json configs/paths.local.json
+# Edit configs/paths.local.json to point to the dataset roots.
 python tools/check_data.py
 ```
-Inference uses `weights/native.pt`, `weights/verifier.pt`, and `weights/overlap.pt`. Final-stage training starts from `weights/training_init.pt`. After cloning, run `git lfs pull` to retrieve the checkpoint contents. Each entry point verifies the required checkpoint hashes.
 
-## Pretrain weights
-https://pan.baidu.com/s/1KOH2UPoXuGCfkWSfImjohw?pwd=rp3b 
+## Run R64 checked
 
-## Evaluate
+Run from the repository root, using a new output directory for each run.
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python evaluate.py --domain kitti --split test --output outputs/kitti_test
-CUDA_VISIBLE_DEVICES=0 python evaluate.py --domain cross3dreg --split test --output outputs/cross_test
-# Table 4, all ten fixed-weight configurations:
-CUDA_VISIBLE_DEVICES=0 python evaluate.py --domain kitti --split test --ablation --output outputs/kitti_ablation
-CUDA_VISIBLE_DEVICES=0 python evaluate.py --domain cross3dreg --split test --ablation --output outputs/cross_ablation
+export CUDA_VISIBLE_DEVICES=0 MAX_JOBS=2
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE
+python evaluate_r64.py --domain kitti --split test --first 103 --count 1 --output outputs/smoke
+python evaluate_r64.py --domain kitti --split test --output outputs/kitti
+python evaluate_r64.py --domain cross3dreg --split test --output outputs/cross
 ```
-The default run emits `full`, the frozen 4.8 m refit with the consistency guard, and `update_gate`, which returns the feedback pose if the subsequent update exceeds 2° or 0.4 m. `--ablation` adds the native pose, feedback pose, and fixed-weight module interventions. Each pair is saved atomically. Resume with the same command and output directory. Use a new directory for a different configuration.
 
-| Dataset | Variant | Primary RR | Strict RR |
-|---|---|---:|---:|
-| KITTI544 | full |93.19%|47.79%|
-| KITTI544 | update_gate |93.19%|56.98%|
-| KITTI544 | without_refit |93.19%|64.70%|
-| Cross4145 | full |92.47%|70.80%|
-| Cross4145 | update_gate |94.11%|79.32%|
-| Cross4145 | without_refit |94.16%|86.51%|
+Each line in `poses.jsonl` contains the pair ID, a 4×4 `source_to_reference` matrix, errors and routing information. Apply the matrix as `p_ref = R @ p_src + t` with column vectors. The loader removes the ground-truth pose before prediction. Evaluation uses it after the estimate is returned. `summary.json` reports both protocols and marks partial runs with `complete: false`. Use `--eager` to disable CUDA graph capture.
 
-A pair succeeds when both errors are below the specified limits. Primary limits are 5°/2 m for KITTI and 5°/1 m for Cross3DReg. Strict limits are 2°/0.5 m. RRE and RTE average successful pairs, and IR@1m averages all pairs. The archived [complete test metrics](evidence/full_test_interventions.csv) and [paired transitions](evidence/full_test_paired_transitions.csv) come from the frozen experiment. The release entry point was checked against archived smoke pairs.
-
-## Smoke test
+## Earlier experiments
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python tools/run_smoke.py --paths configs/paths.local.json --output outputs/smoke
+python evaluate.py --domain kitti --split test --output outputs/legacy_kitti
+python evaluate.py --domain cross3dreg --split test --ablation --output outputs/legacy_cross
 ```
 
-The smoke checks all six dataset manifests and their files, compares one validation pair and one ten-configuration test pair per dataset against archived poses and inlier ratios, and executes three recorded joint training steps to reach both domains. Pass `--verifier-cache /path/to/candidate-cache` to include one verifier update. See the [release smoke report](evidence/release_smoke_20261121.json) and [training scope](docs/TRAINING.md).
+The earlier evaluator defaults to the full refit and update gate. Its `--ablation` option covers ten historical configurations. [Intervention metrics](evidence/full_test_interventions.csv) and [paired transitions](evidence/full_test_paired_transitions.csv) refer to those earlier weights and decisions. See [training and reproducibility notes](docs/TRAINING.md) for the supported training stages.
 
-## Train
-
-```bash
-CUDA_VISIBLE_DEVICES=0 python train.py --steps 1 --output outputs/train_smoke
-CUDA_VISIBLE_DEVICES=0 python train.py --output outputs/final_stage_replay
-```
-`train.py` uses the original joint loss and recorded 1941-update final-stage schedule (1294 KITTI and 647 Cross3DReg replay updates), starting from the bundled `training_init.pt`. The verifier was trained with a success target of 15°/2 m. Evaluation thresholds apply at reporting time. See [docs/TRAINING.md](docs/TRAINING.md) for scope and head fitting. Supplied checkpoints and historical source cover the preceding backbone and overlap stages. Final-stage numerical identity after retraining depends on CUDA and extension determinism and remains unverified over a complete training rerun.
-
-## Attribution and release scope
-
-GeoTransformer-derived operators are in `outdoor_registration/vendor`. See the [third-party license](THIRD_PARTY_LICENSE.GeoTransformer) and [publication handoff](docs/PUBLISHING.md) for release scope and attribution. Historical scripts in `training/historical` record the original experiment provenance. The reproduction commands above use the portable entry points.
+GeoTransformer-derived operators and their sources are under [outdoor_registration/vendor](outdoor_registration/vendor). See the [GeoTransformer license](THIRD_PARTY_LICENSE.GeoTransformer).
