@@ -1,76 +1,80 @@
-# Outdoor cross-source point cloud registration
+# Geometric Verification and Pose Feedback for Outdoor Cross-Source Point Cloud Registration
 
-[中文说明](README_zh.md) · [Dataset setup](data/README.md) · [Training](docs/TRAINING.md) · [Results](evidence/r64/baseline.csv)
+[中文说明](README_zh.md) · [Architecture](MODEL.md) · [Data](data/README.md) · [Training](docs/TRAINING.md) · [Results](evidence/summary.csv)
 
-Code for *Geometric Verification and Pose Feedback for Outdoor Cross-Source Point Cloud Registration*. The current **R64 checked** baseline estimates a source-to-reference rigid transform from XYZ clouds. Both datasets use the same network checkpoints. The original evaluation and ablation entry points remain available for reproducing previous experiments.
+The pipeline estimates a rigid transformation from two XYZ point clouds in metres. The outdoor model builds coarse and fine correspondences, verifies pose candidates, feeds the selected pose back into the matching scores and refines the result. Both outdoor benchmarks share a single R70 checkpoint. On 3DMatch, R74 evaluates the verification backend with a frozen GeoTransformer indoor frontend.
 
-## Test results
+## Results
 
-| Dataset | Pairs | Primary recall | Strict recall | Primary success RRE / RTE | All-pair RRE / RTE |
-|---|---:|---:|---:|---:|---:|
-| KITTI-CrossSource | 544 | 538 (98.90%) | 380 (69.85%) | 0.673° / 0.405 m | 0.725° / 0.458 m |
-| Cross3DReg | 4,145 | 4,003 (96.57%) | 3,793 (91.51%) | 0.706° / 0.132 m | 1.795° / 0.277 m |
+| Dataset | Configuration | Success / eligible | RR | IR | FMR | Success RRE | Success RTE |
+|---|---|---:|---:|---:|---:|---:|---:|
+| KITTI-CrossSource | R70 | 535 / 544 | 98.35% | 39.08% | 94.30% | 0.631° | 36.73 cm |
+| Cross3DReg | R70 | 3,810 / 4,145 | 91.92% | 39.52% | 96.69% | 0.604° | 11.63 cm |
+| 3DMatch | GeoTransformer + R74 | 1,226 / 1,279 | 94.58% | 92.26% | 97.95% | 1.752° | 6.81 cm |
 
-Primary success requires RRE < 5° and RTE < 2 m on KITTI-CrossSource or < 1 m on Cross3DReg. Strict success requires RRE < 2° and RTE < 0.5 m on both datasets. We apply thresholds before rounding. The last column includes failures. See [per-sequence results](evidence/r64/sequences.csv).
+- Outdoor recall uses strict inequalities on both errors, 5° and 2 m on KITTI-CrossSource, 2° and 0.5 m on Cross3DReg. R70 was selected retrospectively for outdoor recall. It missed the original joint validation criterion by one indoor pair.
+- 3DMatch uses information-matrix RMSE below 0.2 m and averages the eight scene scores equally. Pooled recall is 95.86%. All 1,623 inputs contribute to matching metrics and 1,279 qualify for pose evaluation. This experiment measures backend transfer with an indoor-trained frontend.
+- IR uses ground-truth residuals below 1 m outdoors and 0.1 m indoors. FMR uses IR above 5%. R70 reports feedback correspondences. R74 reports up to 512 pose-independent ranked matches.
 
-The reference KITTI run used all 544 original pairs. No Cross3DReg input met the new dense branch's minimum point count, so the 4,145 stored R63 estimates were reused and rescored. The public implementation was checked on a subset of raw pairs against the frozen estimates. These are development benchmarks. Failure analysis used the test sequences during method development.
+The [scene results](evidence/sequences.csv), [outdoor stages](evidence/outdoor_stages.csv) and [paired indoor comparison](evidence/paired_3DMatch.csv) use fractions for rates and centimetres for translation errors. With Python and NumPy, run `python check_results.py` to verify the public aggregates. The optional `--records /path/to/records` mode checks local per-pair files and pose matrices.
 
-## Method and scope
+## Installation
 
-1. The network builds coarse and fine correspondences. Pose feedback, verification and point-to-plane fitting give an initial estimate.
-2. For very sparse inputs, the estimator compares two scales and may retry across headings using surface geometry.
-3. For dense forward-looking reconstructions paired with a broad LiDAR scan, a disagreement with the learned vehicle motion prior can trigger a new heading search. A trained ranker selects a candidate. The system keeps the original pose unless geometric support improves.
-
-The dense recovery branch assumes the original vehicle frame (+x forward, +z up), sensor order and a short travel distribution learned from KITTI training labels. Test displacement magnitudes ranged from about 8.47 to 10.19 m. Use `--no-motion` for the R63 control when comparing other travel distances or sensor layouts. The sparse branch also assumes a vehicle frame. The separate experimental constant translation offset is disabled.
-
-## Install
-
-Use Linux, an NVIDIA GPU, CUDA 12.4 and a compatible C++ compiler. The reference environment used a V100, Python 3.8 and PyTorch 2.4.0+cu124. Set `CUDA_HOME` to the intended toolkit if several versions are installed.
+Use Linux, an NVIDIA GPU, a compatible C++17 compiler and CUDA 12.4. The reference system used a V100, Python 3.8 and PyTorch 2.4.0+cu124. From the repository root, run
 
 ```bash
 conda env create -f environment.yml
-conda activate crosssource-reg
-cd outdoor_registration/vendor
-MAX_JOBS=2 python setup.py build_ext --inplace
-cd ../..
+conda activate crossreg-r70-r74
+export CUDA_HOME="$CONDA_PREFIX"
+source env.sh
+bash build.sh
 python -m unittest discover -s tests -v
 ```
 
-The first inference also builds a CPU nearest-neighbor extension with Ninja. The unit tests check the numerical heads, routing and error metrics without requiring the datasets or GPU inference.
+If using a system CUDA toolkit, point CUDA_HOME at that toolkit instead. Source env.sh in every new shell. The first inference compiles additional operators in .build/. Run each profile in its own process.
 
-## Data and weights
+## Checkpoints
 
-Download the [pretrained checkpoints on Baidu Netdisk](https://pan.baidu.com/s/1KOH2UPoXuGCfkWSfImjohw?pwd=rp3b) using extraction code `rp3b`. Put `native.pt`, `overlap.pt` and `verifier.pt` directly under `weights/`. Only the final-stage training replay requires `training_init.pt`. Git includes the nine additional numerical models in [weights/r64](weights/r64). The loaders check the [network checkpoint hashes](configs/evaluation.json) and [R64 model hashes](configs/r64.json). No Git LFS step is needed.
+Network weights are distributed separately from the code. The nine [numerical heads](weights/r64/) are tracked here. Checkpoint names and SHA-256 digests are listed in [evaluation.json](configs/evaluation.json).
 
-Obtain the datasets from their original providers and follow the [directory guide](data/README.md). Use trusted metadata and checkpoints. Set the local paths in the copied JSON file. The data checker verifies the six splits, while each evaluation command only needs its selected split.
+| Profile | Required files under weights/ |
+|---|---|
+| R70 | native.pt (R70 isolated_768), overlap.pt, verifier.pt |
+| R74 | geotransformer-3dmatch.pth.tar, overlap.pt, verifier.pt |
+
+The [original project checkpoint folder](https://pan.baidu.com/s/1KOH2UPoXuGCfkWSfImjohw?pwd=rp3b) (code `rp3b`) provides the shared overlap and verification weights. The previous R64 native.pt is incompatible with R70. The new R70 native.pt must come from the matching research archive. Obtain the indoor frontend from the [official GeoTransformer release](https://github.com/qinzheng93/GeoTransformer/releases/tag/1.0.0). Only load trusted files.
+
+If you have the local research archive, import the appropriate checkpoints with one of the following commands. The importer verifies SHA-256 and refuses to replace conflicting files.
+
+```bash
+python tools/install_weights.py /path/to/CrossReg_R70_R74.zip --profile R70
+python tools/install_weights.py /path/to/CrossReg_R70_R74.zip --profile R74
+```
+
+## Register two clouds
+
+Prepare two finite, floating-point N × 3 arrays in metres. The point counts need not match. For raw input, the default voxel sizes are 0.30 m for R70 and 0.025 m for R74.
+
+```bash
+python registration.py --profile R70 --src source.npy --ref reference.npy --out pose.npz
+```
+
+The output contains a 4 × 4 matrix `pose`, a correspondence array `matches` with source XYZ, reference XYZ and score, and a `branch` label. Transform row vectors with `source @ pose[:3, :3].T + pose[:3, 3]`. Use `--voxelized` only for preprocessed data. Sparse outdoor recovery requires the original clouds.
+
+## Run the benchmarks
+
+Follow the [dataset guide](data/README.md), then set the absolute dataset paths in configs/paths.local.json.
 
 ```bash
 cp configs/paths.example.json configs/paths.local.json
-# Edit configs/paths.local.json to point to the dataset roots.
-python tools/check_data.py
+# Edit configs/paths.local.json before evaluation.
+python evaluate.py kitti --smoke
+python evaluate.py cross3dreg --smoke
+python evaluate.py 3DMatch --smoke
 ```
 
-## Run R64 checked
+The smoke tests compare predicted poses, success flags, match counts and inlier counts with [reference outputs](tests/expected.json). Omit --smoke to run the full split. Use a distinct --out directory for each experiment. Evaluation writes pairs.csv, metrics.json and poses.npz. RTE in these raw outputs is in metres. IR, FMR and RR are percentages.
 
-Run from the repository root, using a new output directory for each run.
+## Acknowledgments
 
-```bash
-export CUDA_VISIBLE_DEVICES=0 MAX_JOBS=2
-export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE
-python evaluate_r64.py --domain kitti --split test --first 103 --count 1 --output outputs/smoke
-python evaluate_r64.py --domain kitti --split test --output outputs/kitti
-python evaluate_r64.py --domain cross3dreg --split test --output outputs/cross
-```
-
-Each line in `poses.jsonl` contains the pair ID, a 4×4 `source_to_reference` matrix, errors and routing information. Apply the matrix as `p_ref = R @ p_src + t` with column vectors. The loader removes the ground-truth pose before prediction. Evaluation uses it after the estimate is returned. `summary.json` reports both protocols and marks partial runs with `complete: false`. Use `--eager` to disable CUDA graph capture.
-
-## Earlier experiments
-
-```bash
-python evaluate.py --domain kitti --split test --output outputs/legacy_kitti
-python evaluate.py --domain cross3dreg --split test --ablation --output outputs/legacy_cross
-```
-
-The earlier evaluator defaults to the full refit and update gate. Its `--ablation` option covers ten historical configurations. [Intervention metrics](evidence/full_test_interventions.csv) and [paired transitions](evidence/full_test_paired_transitions.csv) refer to those earlier weights and decisions. See [training and reproducibility notes](docs/TRAINING.md) for the supported training stages.
-
-GeoTransformer-derived operators and their sources are under [outdoor_registration/vendor](outdoor_registration/vendor). See the [GeoTransformer license](THIRD_PARTY_LICENSE.GeoTransformer).
+The frontend and point-cloud operations use [GeoTransformer](https://github.com/qinzheng93/GeoTransformer). See the [upstream license](THIRD_PARTY_LICENSE.GeoTransformer). Data and external checkpoints remain subject to their providers' terms.

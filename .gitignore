@@ -29,3 +29,9 @@ weight/
 *.zip
 *.bin
 *.tar.gz
+
+.build/
+*.pth.tar
+training/*.pt
+records/
+reports/

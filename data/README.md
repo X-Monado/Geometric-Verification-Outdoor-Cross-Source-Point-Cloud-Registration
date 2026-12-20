@@ -1,10 +1,10 @@
 # Dataset setup
 
-Do not copy the datasets into Git. Copy `configs/paths.example.json` to `configs/paths.local.json` and set both dataset roots.
+Do not copy the datasets into Git. Copy `configs/paths.example.json` to `configs/paths.local.json` and set the roots for the benchmarks you use.
 
 ## KITTI-CrossSource
 Official toolkit and download instructions: https://github.com/kezheng1204/KITTI-CrossSource
-Official Baidu link: https://pan.baidu.com/s/1I3OTFh6isIA6V-0Mtn2XSg (passcode `1xh4`). The official README currently lists Google Drive as coming soon. Use its downsampled dataset; reconstructing full-resolution data is a separate official-toolkit workflow.
+Official Baidu link: https://pan.baidu.com/s/1I3OTFh6isIA6V-0Mtn2XSg (passcode `1xh4`). The official README currently lists Google Drive as coming soon. Use its downsampled dataset. Reconstructing full-resolution data is a separate official-toolkit workflow.
 
 Required tree:
 ```
@@ -25,6 +25,22 @@ cross3dreg/
   sequences/00/array/*.ply ... 10/array/*.ply
   sequences/00/lidar/*.ply ... 10/lidar/*.ply
 ```
-Images are not consumed. The loader reads binary little-endian float64 XYZ PLY, applies 0.3m centroid voxelization and a deterministic 30000-point cap. The paper split has 7772/1314/4145 train/val/test pairs. KITTI has544 test and168 validation pairs. Follow each dataset's original terms; dataset archives are not redistributed here.
+Images are not consumed. The loader reads binary little-endian float64 XYZ PLY, applies 0.3m centroid voxelization and a deterministic 30000-point cap. The paper split has 7772/1314/4145 train/val/test pairs. KITTI has 544 test and 168 validation pairs. Follow each dataset's original terms. Dataset archives are not redistributed here.
 
-Dataset files stay under your configured data roots. Run `python tools/check_data.py --paths configs/paths.local.json` after extracting them.
+The outdoor data checker requires all six outdoor splits. After building the extension and sourcing env.sh, run `python tools/check_data.py --paths configs/paths.local.json`. Individual evaluation commands require only the relevant test split.
+
+## 3DMatch
+
+Use the [GeoTransformer data preparation instructions](https://github.com/qinzheng93/GeoTransformer) for the 0.025 m preprocessed fragments. Set the 3DMatch key in the path configuration to the directory with this structure.
+
+```
+3DMatch/
+  metadata/3DMatch.pkl
+  metadata/benchmarks/3DMatch/<scene>/gt.log
+  metadata/benchmarks/3DMatch/<scene>/gt.info
+  data/test/<scene>/*.pth
+  metadata/train.pkl
+  data/train/
+```
+
+The last two entries are needed for training only. The test protocol limits each cloud to 30,000 points. Pairs without an entry in the information matrices still contribute to IR and FMR. Keep the supplied metadata order to reproduce deterministic sampling.

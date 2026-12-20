@@ -1,4 +1,4 @@
-name: crosssource-reg
+name: crossreg-r70-r74
 channels:
   - pytorch
   - nvidia
@@ -21,3 +21,7 @@ dependencies:
       - tqdm
       - ipdb
       - tensorboard
+      - nibabel==5.2.1
+      - triton==3.0.0
+      - matplotlib==3.7.5
+      - ipython==8.12.3

@@ -1,0 +1,16 @@
+{
+  "rank": "near",
+  "anchor": "free",
+  "policy": "1d1dca093598eee776e735172819056a593c07cfa50a84a45eeb2a41134b0d96",
+  "id": "near_free",
+  "limits": {
+    "kitti": [
+      5.0,
+      2.0
+    ],
+    "cross3dreg": [
+      2.0,
+      0.5
+    ]
+  }
+}

@@ -1,37 +1,24 @@
-# Training and verification
+# R70 training continuation
 
-The [main guide](../README.md) lists the CUDA build, datasets and pretrained weights. The inference baseline uses the published model hashes in [evaluation.json](../configs/evaluation.json) and [r64.json](../configs/r64.json). Run the commands below from the repository root.
+The entry point replays the last 768 optimization steps from a fixed initialization. Earlier pretraining and training of the auxiliary heads are outside this replay. R74 uses a frozen GeoTransformer-3DMatch frontend.
 
-## R64 recovery ranker
+## Inputs
 
-The motion prior uses 1,294 KITTI-CrossSource training transforms from sequences 00–05. The ranker uses a historical subset of 540 training pairs with additional difficult cases. [Training indices](../training/r64_indices.json) refer to rows in the official train metadata. A pair's candidate generator uses a displacement model fitted on the other five sequences. At inference the prior is fitted on all six training sequences.
-
-```bash
-python train_r64.py --count 24 --output outputs/ranker_smoke
-python train_r64.py --output outputs/ranker
-python evaluate_r64.py --domain kitti --split val --motion-weights outputs/ranker --output outputs/custom_val
-```
-
-The trainer reads KITTI training pairs, runs the frozen upstream registration, and writes motion_prior.npz, training_features.npz and motion_ranker.npz. Every output directory must be new. To rerun the forest fit on CPU, use the following command.
+1. Complete [installation](../README.md#installation). Set all three roots following the [dataset guide](../data/README.md).
+2. Provide the training splits. KITTI-CrossSource uses Split/train_cs2.pkl, Cross3DReg uses metadata/train.pkl and 3DMatch uses metadata/train.pkl with the matching fragments in data/train/. The loader verifies the [split digests](../training/final_stage_protocol.json).
+3. Supply training/replay_768.pt from the separate continuation archive, or pass --init to a file with the same [initialization digest](../training/continuation.json). The deployed native.pt is the result of this stage.
 
 ```bash
-python train_r64.py --features outputs/ranker/training_features.npz --output outputs/refit
+source env.sh
+python tools/install_weights.py /path/to/R70_training_init.zip --profile train
+python train.py --smoke
+python train.py
 ```
 
-If a custom directory only contains the ranker, evaluation retains the published motion prior. The candidate collection threshold is 0.78. The default inference threshold is 2.2, selected on development data including sequences 06–07. The search proposes the baseline, free ICP, a heading-conditioned fit and four fitted yaw hypotheses. The unrefined motion seed is excluded from ranking. A 128-tree regressor consumes 70 features. A final geometric check rejects replacements with no improvement in coverage.
+The eight-step diagnostic and full continuation have separate destinations under runs/isolated/smoke8 and runs/isolated/full768. Use --out to choose a new parent directory. The training command leaves the inference weights untouched.
 
-The original candidate bank used outputs cached across earlier training experiments. Regenerating candidates with the current frozen upstream model can change the bank. A 24-pair raw training smoke test exercised collection and fitting. Using the original features for 165 eligible training pairs reproduced the numerical forest parameters with scikit-learn 1.4.2 on Python 3.12. The historical feature bank is not distributed. Exact numerical parity after fresh end-to-end training has not been established.
+## Sampling and optimization
 
-## Earlier training stages
+The archived schedule contains 384 ordinary-overlap and 192 low-overlap indoor training pairs, plus 96 training pairs from each outdoor dataset. The optimizer is Adam with learning rates of 4e-6 for the backbone, 1e-5 for the Transformer and 5e-5 for the remaining parameters. Weight decay is 1e-6. The indoor ranking term has weight 0.04. Its gradient reaches the Transformer while the original objective also updates the backbone.
 
-```bash
-python train.py --steps 1 --output outputs/train_smoke
-python train.py --output outputs/joint_replay
-python train_verifier.py --cache-dir /path/to/candidate-cache --output outputs/verifier
-```
-
-Joint adaptation starts with weights/training_init.pt. The [protocol](../training/final_stage_protocol.json) specifies 1,294 KITTI and 647 Cross3DReg replay updates. The original verifier used a training target of 15° and 2 m. Its replay additionally requires 273 external candidate feature files matching [the recorded hashes](../training/verifier_cache/records.json). The checkpoint download is sufficient for inference. Earlier backbone and overlap pretraining are represented by checkpoints.
-
-## Verification scope
-
-The CPU tests check model loading, strict inequalities, mean errors, the motion gate and geometric rejection. The public inference path was checked on five KITTI and seven Cross3DReg test pairs. The maximum absolute pose matrix difference from the frozen reference was below 1e-6. The table in the main guide contains the full reference results, separate from these subset checks. The network accepts XYZ features and sample indices for deterministic sampling. It never uses stored test predictions or target transforms to choose candidates.
+Use the original data ordering and environment when comparing a replay. Changes in GPU kernels, preprocessing or point order can change optimization trajectories. The published evaluation verifies frozen checkpoint digests, so keep newly trained candidates separate from the reference files.

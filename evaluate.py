@@ -1,114 +1,192 @@
-"""Evaluate the frozen shared checkpoint on either manuscript dataset."""
+"""Evaluation on original benchmark splits. No GT is passed into the estimator."""
 
-import argparse
-import json
-from pathlib import Path
-from statistics import mean
-import time
-
-import numpy as np
-import torch
-
-from crossreg.interventions import ABLATION_STATES, STATES, infer
-from crossreg.metrics import correspondence_metrics, pose_metrics
-from crossreg.runtime import ROOT, check_digest, collate, cuda, dataset, load_model, load_refiner, metadata_path, settings
+from registration import *
+from geotransformer.datasets.registration.threedmatch.utils import (
+    get_gt_logs_and_infos,
+    get_num_fragments,
+    compute_transform_error,
+)
+from collections import defaultdict
+import csv
+from functools import lru_cache
 
 
-def write_json(path, value):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(value, indent=2, allow_nan=False))
-    tmp.replace(path)
+@lru_cache(None)
+def ground(root, name):
+    return get_gt_logs_and_infos(
+        str(root / "metadata/benchmarks/3DMatch" / name), get_num_fragments(name)
+    )
 
 
-def summarize(rows, arms, criteria, expected):
-    summary = []
-    for arm in arms:
-        group = [r for r in rows if r["arm"] == arm]
-        for label, (angle, distance) in criteria.items():
-            good = [r for r in group if r["rre_deg"] < angle and r["rte_m"] < distance]
-            summary.append(dict(
-                arm=arm, protocol=label, n=len(group), expected=expected,
-                complete=len(group) == expected, success=len(good), RR_pct=100 * len(good) / len(group),
-                RRE_success=mean(r["rre_deg"] for r in good) if good else None,
-                RTE_success=mean(r["rte_m"] for r in good) if good else None,
-                IR1_pct=100 * mean(r["correspondences"]["IR10"] for r in group),
-            ))
-    return summary
+def benchmark(paths, d):
+    root = Path(paths[d]).expanduser().resolve()
+    if d == "3DMatch":
+        path = root / "metadata/3DMatch.pkl"
+        check_digest(path, CONFIG["metadata_hashes"]["3DMatch/3DMatch.pkl"])
+        return pickle.loads(path.read_bytes())
+    path = metadata_path(d, "test", paths)
+    check_digest(path, CONFIG["metadata_hashes"][d + "/" + path.name])
+    return dataset(d, "test", paths)
+
+
+def predict(model, d, ds, i, paths):
+    if d == "3DMatch":
+        m = ds[i]
+        root = Path(paths[d]).expanduser().resolve()
+
+        def cloud(key):
+            file = (root / "data" / m[key]).resolve()
+            if (root / "data").resolve() not in file.parents:
+                raise ValueError("unexpected path")
+            return torch.load(file, map_location="cpu", weights_only=False)
+
+        z = model.align(cloud("pcd1"), cloud("pcd0"), i, True)
+        scene = m["scene_name"]
+        left, right = int(m["frag_id0"]), int(m["frag_id1"])
+        key = f"{scene}/{left}_{right}"
+        t = np.eye(4)
+        t[:3, :3] = m["rotation"]
+        t[:3, 3] = m["translation"].reshape(3)
+        table, poses, infos = ground(root, scene)
+        k = int(table[left, right])
+        rmse = (
+            None
+            if k < 0
+            else float(
+                np.sqrt(
+                    max(
+                        0.0,
+                        compute_transform_error(
+                            poses[k]["transform"], infos[k]["covariance"], z["pose"]
+                        ),
+                    )
+                )
+            )
+        )
+    else:
+        x = ds[i]
+        t = x.pop("transform").astype(float)
+        z = model.prepared(
+            {
+                k: x[k]
+                for k in (
+                    "ref_points",
+                    "src_points",
+                    "ref_feats",
+                    "src_feats",
+                    "metadata_index",
+                )
+            },
+            ds,
+        )
+        key, scene = x["pair_id"], str(x["sequence"]).zfill(2)
+        rmse = None
+    p = z["pose"]
+    rre = float(
+        np.rad2deg(np.arccos(np.clip(((p[:3, :3] * t[:3, :3]).sum() - 1) / 2, -1, 1)))
+    )
+    rte = float(np.linalg.norm(p[:3, 3] - t[:3, 3]))
+    if d == "3DMatch":
+        ok = None if rmse is None else int(rmse < 0.2)
+    else:
+        a, b = CONFIG["primary"][d]
+        ok = int(rre < a and rte < b)
+    c = z["matches"].astype(float)
+    err = np.linalg.norm(c[:, :3] @ t[:3, :3].T + t[:3, 3] - c[:, 3:6], axis=1)
+    n = int((err < (0.1 if d == "3DMatch" else 1.0)).sum())
+    ir = n / max(len(c), 1)
+    return z, dict(
+        index=i,
+        pair=key,
+        scene=scene,
+        branch=z["branch"],
+        ok=ok,
+        RRE_deg=rre,
+        RTE_m=rte,
+        RMSE_m=rmse,
+        IR=100 * ir,
+        FMR=100.0 * (ir > 0.05),
+        matches=len(c),
+        inliers=n,
+    )
+
+
+def summary(rows, d):
+    def avg(k, accepted):
+        groups = defaultdict(list)
+        for r in rows:
+            if accepted(r):
+                groups[r["scene"] if d == "3DMatch" else "all"].append(r[k])
+        if not groups:
+            return None
+        return float(np.mean([np.mean(s) for s in groups.values()]))
+
+    valid = lambda r: r["ok"] is not None
+    success = lambda r: r["ok"] == 1
+    allrows = lambda r: True
+    rr = avg("ok", valid)
+    return dict(
+        pairs=len(rows),
+        eligible=sum(map(valid, rows)),
+        hits=sum(map(success, rows)),
+        RR=100 * rr if rr is not None else None,
+        success_RRE=avg("RRE_deg", success),
+        success_RTE=avg("RTE_m", success),
+        all_RRE=avg("RRE_deg", valid),
+        all_RTE=avg("RTE_m", valid),
+        IR=avg("IR", allrows),
+        FMR=avg("FMR", allrows),
+    )
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--paths", default=str(ROOT / "configs/paths.local.json"))
-    parser.add_argument("--domain", choices=["kitti", "cross3dreg"], required=True)
-    parser.add_argument("--split", choices=["val", "test"], default="test")
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--max-pairs", type=int, default=0, help="0 evaluates the complete split")
-    parser.add_argument("--ablation", action="store_true", help="Evaluate all ten Table 4 configurations")
-    args = parser.parse_args()
-    if args.max_pairs < 0:
-        parser.error("--max-pairs must be zero or positive")
-
-    paths, cfglock = settings(args.paths)
-    torch.set_num_threads(2)
-    torch.manual_seed(7351)
-    np.random.seed(7351)
-    torch.backends.cudnn.benchmark = False
-    for name in ("native.pt", "verifier.pt", "overlap.pt"):
-        check_digest(ROOT / "weights" / name, cfglock["weights"][name])
-    metadata = metadata_path(args.domain, args.split, paths)
-    metadata_digest = cfglock["metadata_hashes"][f"{args.domain}/{metadata.name}"]
-    check_digest(metadata, metadata_digest)
-    ds = dataset(args.domain, args.split, paths)
-    args.output.mkdir(parents=True, exist_ok=True)
-    protocol = dict(domain=args.domain, split=args.split, max_pairs=args.max_pairs,
-                    metadata_sha=metadata_digest, evaluation=cfglock)
-    if args.ablation:
-        protocol["ablation"] = list(ABLATION_STATES)
-    protocol_file = args.output / "protocol.json"
-    if protocol_file.exists():
-        if json.loads(protocol_file.read_text()) != protocol:
-            parser.error("output directory belongs to a different evaluation protocol")
-    else:
-        write_json(protocol_file, protocol)
-
-    model, cfg = load_model()
-    model.eval()
-    refiner = load_refiner()
-    n = min(len(ds), args.max_pairs or len(ds))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("domain", choices=["kitti", "cross3dreg", "3DMatch"])
+    ap.add_argument("--paths", default="configs/paths.local.json")
+    ap.add_argument("--out", default="runs")
+    ap.add_argument("--smoke", action="store_true")
+    o = ap.parse_args()
+    paths = json.loads(Path(o.paths).read_bytes())
+    d = o.domain
+    ds = benchmark(paths, d)
+    net = Registration("R74" if d == "3DMatch" else "R70")
+    dest = Path(o.out) / (d + ("_smoke" if o.smoke else "_full"))
+    dest.mkdir(exist_ok=True, parents=True)
+    ref = (
+        json.loads((ROOT / "tests/expected.json").read_bytes())[d] if o.smoke else None
+    )
+    ids = [int(i) for i in ref] if o.smoke else range(len(ds))
     rows = []
-    arms = ABLATION_STATES if args.ablation else STATES
-    for i in range(n):
-        target = args.output / f"{i:06d}.json"
-        if target.exists():
-            cached = json.loads(target.read_text())
-            if len(cached) != len(arms) or {row["arm"] for row in cached} != set(arms) or any(
-                row["metadata_index"] != ds.indices[i] for row in cached
-            ):
-                raise ValueError(f"Existing result has an unexpected sample or configuration: {target}")
-            rows.extend(cached)
-            continue
-        sample = dict(ds[i])
-        truth = sample.pop("transform")
-        batch = cuda(collate(sample, cfg, cfglock["limits"]))
-        start = time.monotonic()
-        records = []
-        for arm, (pose, value) in infer(model, refiner, batch, sample["metadata_index"], args.ablation):
-            matrix = pose.cpu().numpy()
-            matches = [value[k].cpu().numpy() for k in ("ref_corr_points", "src_corr_points", "corr_scores")]
-            records.append(dict(
-                pair_id=sample["pair_id"], metadata_index=sample["metadata_index"],
-                sequence=str(sample["sequence"]), arm=arm, pose=matrix.tolist(),
-                **pose_metrics(matrix, truth), correspondences=correspondence_metrics(*matches, truth, matrix),
-            ))
-        write_json(target, records)
-        rows.extend(records)
-        print(i + 1, n, "seconds", round(time.monotonic() - start, 2), flush=True)
-        del batch, value, pose
-
-    criteria = dict(primary=cfglock["primary"][args.domain], strict=cfglock["strict"])
-    summary = summarize(rows, arms, criteria, len(ds))
-    write_json(args.output / "summary.json", summary)
-    print(json.dumps(summary, indent=2))
+    poses = []
+    with (dest / "pairs.csv").open("w", newline="") as fd:
+        for i in ids:
+            z, q = predict(net, d, ds, i, paths)
+            if o.smoke:
+                target = ref[str(i)]
+                assert q["pair"] == target["pair"]
+                err = np.max(np.abs(z["pose"] - target["pose"]))
+                print(
+                    i, q["pair"], z["branch"], z["flags"], "max_delta", err, flush=True
+                )
+                np.testing.assert_allclose(z["pose"], target["pose"], atol=1e-5, rtol=0)
+                assert (
+                    q["ok"] == target["ok"]
+                    and q["matches"] == target["matches"]
+                    and q["inliers"] == target["inliers"]
+                )
+            if not rows:
+                writer = csv.DictWriter(fd, fieldnames=list(q))
+                writer.writeheader()
+            writer.writerow(q)
+            rows.append(q)
+            poses.append(z["pose"])
+            if len(rows) % 50 == 0:
+                print(len(rows), "/", len(ids), flush=True)
+                fd.flush()
+    out = summary(rows, d)
+    np.savez_compressed(dest / "poses.npz", pose=np.stack(poses), index=list(ids))
+    (dest / "metrics.json").write_text(json.dumps(out, indent=2))
+    print(json.dumps(out))
 
 
 if __name__ == "__main__":

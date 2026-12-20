@@ -1,4 +1,5 @@
 {
   "kitti": "/path/to/KITTI-CrossSource",
-  "cross3dreg": "/path/to/cross3dreg"
+  "cross3dreg": "/path/to/cross3dreg",
+  "3DMatch": "/path/to/3DMatch"
 }
